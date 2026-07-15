@@ -1,0 +1,870 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>🎮 坦克大战 - Tank Battle</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #0a0a0a;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    height: 100vh;
+    overflow: hidden;
+    font-family: 'Courier New', monospace;
+    user-select: none;
+  }
+  #gameContainer {
+    position: relative;
+    border: 3px solid #3a3;
+    border-radius: 8px;
+    box-shadow: 0 0 40px rgba(0,255,0,0.3), inset 0 0 40px rgba(0,0,0,0.5);
+  }
+  canvas {
+    display: block;
+    border-radius: 5px;
+  }
+  #ui {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    right: 10px;
+    display: flex;
+    justify-content: space-between;
+    pointer-events: none;
+    color: #0f0;
+    font-size: 16px;
+    font-weight: bold;
+    text-shadow: 0 0 10px rgba(0,255,0,0.5);
+  }
+  #ui span { background: rgba(0,0,0,0.6); padding: 4px 12px; border-radius: 4px; }
+  #gameOver {
+    display: none;
+    position: absolute;
+    top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
+    text-align: center;
+    pointer-events: none;
+  }
+  #gameOver h2 { color: #f44; font-size: 48px; text-shadow: 0 0 30px #f00; margin-bottom: 10px; }
+  #gameOver p { color: #ff0; font-size: 20px; margin-bottom: 20px; }
+  #gameOver button {
+    pointer-events: all;
+    padding: 12px 36px;
+    font-size: 20px;
+    font-family: inherit;
+    background: #3a3;
+    color: #fff;
+    border: 2px solid #0f0;
+    border-radius: 8px;
+    cursor: pointer;
+    transition: all 0.2s;
+  }
+  #gameOver button:hover { background: #0f0; color: #000; }
+  #mobileControls {
+    display: none;
+    position: absolute;
+    bottom: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  @media (max-width: 850px) {
+    #mobileControls { display: grid; grid-template-columns: 60px 60px 60px; grid-template-rows: 60px 60px 60px; gap: 4px; }
+    .ctrl-btn {
+      background: rgba(255,255,255,0.15);
+      border: 2px solid rgba(255,255,255,0.3);
+      border-radius: 10px;
+      color: #fff;
+      font-size: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .ctrl-btn:active { background: rgba(0,255,0,0.4); }
+  }
+</style>
+</head>
+<body>
+
+<div id="gameContainer">
+  <canvas id="game"></canvas>
+  <div id="ui">
+    <span>🏆 得分: <b id="scoreDisplay">0</b></span>
+    <span>💀 击杀: <b id="killDisplay">0</b></span>
+    <span>❤️ 生命: <b id="livesDisplay">3</b></span>
+    <span>🎯 波次: <b id="waveDisplay">1</b></span>
+  </div>
+  <div id="gameOver">
+    <h2 id="goTitle">GAME OVER</h2>
+    <p id="goStats"></p>
+    <button id="restartBtn" onclick="restartGame()">🔄 再来一局</button>
+  </div>
+  <div id="mobileControls">
+    <div></div>
+    <div class="ctrl-btn" id="btnUp">▲</div>
+    <div></div>
+    <div class="ctrl-btn" id="btnLeft">◀</div>
+    <div class="ctrl-btn" id="btnFire">💥</div>
+    <div class="ctrl-btn" id="btnRight">▶</div>
+    <div></div>
+    <div class="ctrl-btn" id="btnDown">▼</div>
+    <div></div>
+  </div>
+</div>
+
+<script>
+// ==================== 坦克大战 ====================
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+// 画布尺寸
+const W = 780, H = 580;
+canvas.width = W; canvas.height = H;
+
+// 响应式缩放
+function resize() {
+  const scale = Math.min(window.innerWidth / W, window.innerHeight / H) * 0.95;
+  canvas.style.width = W * scale + 'px';
+  canvas.style.height = H * scale + 'px';
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ==================== 音效引擎 ====================
+const AudioCtx = window.AudioContext || window.webkitAudioContext;
+let audioCtx;
+
+function initAudio() {
+  if (!audioCtx) audioCtx = new AudioCtx();
+}
+
+function playSound(freq, type, duration, vol = 0.07, glide = 0) {
+  if (!audioCtx) return;
+  try {
+    const t = audioCtx.currentTime;
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t);
+    if (glide) osc.frequency.linearRampToValueAtTime(freq + glide, t + duration);
+    gain.gain.setValueAtTime(vol, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + duration);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start(t);
+    osc.stop(t + duration);
+  } catch(e) {}
+}
+
+function sfxShoot() { playSound(200, 'square', 0.12, 0.05, 600); }
+function sfxHit() { playSound(60, 'sawtooth', 0.18, 0.08); }
+function sfxExplosion() { playSound(30, 'sawtooth', 0.35, 0.12, -20); }
+function sfxPowerUp() { playSound(600, 'square', 0.1, 0.06, 400); playSound(900, 'square', 0.1, 0.06, 400); }
+function sfxGameOver() { playSound(200, 'sawtooth', 0.5, 0.1, -150); }
+function sfxWave() { playSound(400, 'triangle', 0.2, 0.08); playSound(600, 'triangle', 0.2, 0.08); }
+
+// ==================== 游戏状态 ====================
+let score = 0, kills = 0, lives = 3, wave = 1;
+let gameRunning = true, gamePaused = false;
+let player, enemies = [], bullets = [], particles = [], powerUps = [];
+let walls = [];
+let keys = {};
+let spawnTimer = 0, spawnInterval = 180;
+let shakeTimer = 0, shakeIntensity = 0;
+
+// ==================== 地图生成 ====================
+function generateWalls() {
+  walls = [];
+  // 边界
+  for (let x = 0; x < W; x += 40) { walls.push({x, y:0, w:40, h:40, hp:999}); walls.push({x, y:H-40, w:40, h:40, hp:999}); }
+  for (let y = 40; y < H-40; y += 40) { walls.push({x:0, y, w:40, h:40, hp:999}); walls.push({x:W-40, y, w:40, h:40, hp:999}); }
+
+  // 随机障碍物
+  const patterns = [
+    // 十字形
+    (ox, oy) => { walls.push({x:ox,y:oy,w:40,h:40,hp:2}); walls.push({x:ox+40,y:oy,w:40,h:40,hp:2}); walls.push({x:ox-40,y:oy,w:40,h:40,hp:2}); walls.push({x:ox,y:oy-40,w:40,h:40,hp:2}); walls.push({x:ox,y:oy+40,w:40,h:40,hp:2}); },
+    // L形
+    (ox, oy) => { walls.push({x:ox,y:oy,w:40,h:40,hp:2}); walls.push({x:ox,y:oy+40,w:40,h:40,hp:2}); walls.push({x:ox,y:oy+80,w:40,h:40,hp:2}); walls.push({x:ox+40,y:oy+80,w:40,h:40,hp:2}); },
+    // 方形
+    (ox, oy) => { for(let dy=0;dy<120;dy+=40)for(let dx=0;dx<120;dx+=40) walls.push({x:ox+dx,y:oy+dy,w:40,h:40,hp:2}); },
+    // 一字
+    (ox, oy) => { for(let i=0;i<4;i++) walls.push({x:ox+i*40,y:oy,w:40,h:40,hp:2}); },
+    // T形
+    (ox, oy) => { walls.push({x:ox,y:oy,w:40,h:40,hp:2}); walls.push({x:ox-40,y:oy,w:40,h:40,hp:2}); walls.push({x:ox+40,y:oy,w:40,h:40,hp:2}); walls.push({x:ox,y:oy+40,w:40,h:40,hp:2}); walls.push({x:ox,y:oy+80,w:40,h:40,hp:2}); },
+  ];
+
+  const safeZone = { x: 60, y: H-100, w: 160, h: 140 };
+  for (let i = 0; i < 12; i++) {
+    const pat = patterns[Math.floor(Math.random() * patterns.length)];
+    let cx, cy, tries = 0;
+    do {
+      cx = 80 + Math.floor(Math.random() * ((W-160)/40)) * 40;
+      cy = 80 + Math.floor(Math.random() * ((H-160)/40)) * 40;
+      tries++;
+    } while (tries < 20 && cx > safeZone.x - 40 && cx < safeZone.x + safeZone.w + 40 && cy > safeZone.y - 40 && cy < safeZone.y + safeZone.h + 40);
+    pat(cx, cy);
+  }
+}
+
+// ==================== 坦克类 ====================
+class Tank {
+  constructor(x, y, color, isPlayer = false) {
+    this.x = x; this.y = y;
+    this.w = 32; this.h = 32;
+    this.color = color;
+    this.isPlayer = isPlayer;
+    this.angle = isPlayer ? -Math.PI/2 : Math.PI/2;
+    this.speed = isPlayer ? 2.8 : 1.0 + wave * 0.15;
+    this.turnSpeed = 0.06;
+    this.cooldown = 0;
+    this.cooldownMax = isPlayer ? 18 : 70 - wave * 3;
+    this.hp = isPlayer ? 1 : 1;
+    this.active = true;
+    this.aiTimer = 0;
+    this.aiState = 'patrol';
+    this.aiTargetAngle = this.angle;
+    this.flashTimer = 0;
+    this.trail = [];
+  }
+
+  getRect() {
+    const cos = Math.cos(this.angle), sin = Math.sin(this.angle);
+    const hw = this.w/2, hh = this.h/2;
+    // 简化为轴对齐包围盒
+    return { x: this.x - hw, y: this.y - hh, w: this.w, h: this.h };
+  }
+
+  collidesWithWall(nx, ny) {
+    const hw = this.w/2, hh = this.h/2;
+    for (const w of walls) {
+      if (w.hp <= 0) continue;
+      if (nx + hw > w.x + 4 && nx - hw < w.x + w.w - 4 &&
+          ny + hh > w.y + 4 && ny - hh < w.y + w.h - 4) {
+        return w;
+      }
+    }
+    return null;
+  }
+
+  collidesWithTank(other) {
+    const dx = this.x - other.x, dy = this.y - other.y;
+    return Math.abs(dx) < this.w/2 + other.w/2 && Math.abs(dy) < this.h/2 + other.h/2;
+  }
+
+  update() {
+    if (this.flashTimer > 0) this.flashTimer--;
+
+    // 尾迹
+    if (this.isPlayer && Math.random() < 0.5) {
+      const bx = this.x - Math.cos(this.angle) * 18;
+      const by = this.y - Math.sin(this.angle) * 18;
+      particles.push(new Particle(bx, by, this.color, 8, 0.3));
+    }
+
+    if (this.isPlayer) {
+      // 玩家控制
+      let moving = false;
+      if (keys['ArrowLeft'] || keys['KeyA']) { this.angle -= this.turnSpeed; }
+      if (keys['ArrowRight'] || keys['KeyD']) { this.angle += this.turnSpeed; }
+
+      let nx = this.x, ny = this.y;
+      if (keys['ArrowUp'] || keys['KeyW']) {
+        nx += Math.cos(this.angle) * this.speed;
+        ny += Math.sin(this.angle) * this.speed;
+        moving = true;
+      }
+      if (keys['ArrowDown'] || keys['KeyS']) {
+        nx -= Math.cos(this.angle) * this.speed;
+        ny -= Math.sin(this.angle) * this.speed;
+        moving = true;
+      }
+
+      // 碰撞检测
+      const wallHit = this.collidesWithWall(nx, ny);
+      if (wallHit) {
+        // 尝试沿墙滑动
+        if (!this.collidesWithWall(nx, this.y)) { ny = this.y; }
+        else if (!this.collidesWithWall(this.x, ny)) { nx = this.x; }
+        else { nx = this.x; ny = this.y; }
+      }
+
+      // 与其他敌人碰撞
+      for (const enemy of enemies) {
+        if (!enemy.active) continue;
+        const testTank = new Tank(nx, ny, '', false);
+        if (testTank.collidesWithTank(enemy)) { nx = this.x; ny = this.y; break; }
+      }
+
+      // 边界限制
+      this.x = Math.max(this.w/2, Math.min(W - this.w/2, nx));
+      this.y = Math.max(this.h/2, Math.min(H - this.h/2, ny));
+
+      // 射击
+      if ((keys['Space'] || keys['KeyJ'] || keys['KeyF']) && this.cooldown <= 0) {
+        this.shoot();
+        this.cooldown = this.cooldownMax;
+      }
+    } else {
+      // AI
+      this.aiTimer++;
+      if (this.aiState === 'patrol') {
+        if (this.aiTimer > 60 + Math.random() * 60) {
+          this.aiTargetAngle = Math.random() * Math.PI * 2;
+          this.aiState = 'move';
+          this.aiTimer = 0;
+        }
+      } else if (this.aiState === 'move') {
+        const adiff = this.aiTargetAngle - this.angle;
+        this.angle += Math.sign(Math.atan2(Math.sin(adiff), Math.cos(adiff))) * this.turnSpeed * 0.8;
+        const nx = this.x + Math.cos(this.angle) * this.speed;
+        const ny = this.y + Math.sin(this.angle) * this.speed;
+        if (!this.collidesWithWall(nx, ny)) {
+          this.x = nx; this.y = ny;
+        } else {
+          this.aiTargetAngle = Math.random() * Math.PI * 2;
+          this.aiTimer = 0;
+        }
+        if (this.aiTimer > 80 + Math.random() * 80) {
+          this.aiState = 'patrol';
+          this.aiTimer = 0;
+        }
+      }
+
+      // 偶尔向玩家方向射击
+      if (player && player.active && this.cooldown <= 0) {
+        const dx = player.x - this.x, dy = player.y - this.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < 350 && Math.random() < 0.025) {
+          this.angle = Math.atan2(dy, dx);
+          this.shoot();
+          this.cooldown = this.cooldownMax;
+        }
+      }
+
+      // 边界限制
+      this.x = Math.max(this.w/2, Math.min(W - this.w/2, this.x));
+      this.y = Math.max(this.h/2, Math.min(H - this.h/2, this.y));
+    }
+
+    if (this.cooldown > 0) this.cooldown--;
+  }
+
+  shoot() {
+    const bx = this.x + Math.cos(this.angle) * (this.w/2 + 4);
+    const by = this.y + Math.sin(this.angle) * (this.h/2 + 4);
+    const bullet = new Bullet(bx, by, this.angle, this.isPlayer);
+    bullets.push(bullet);
+    if (this.isPlayer) sfxShoot();
+  }
+
+  draw() {
+    if (!this.active) return;
+    if (this.flashTimer > 0 && this.flashTimer % 4 < 2) return;
+
+    ctx.save();
+    ctx.translate(this.x, this.y);
+    ctx.rotate(this.angle);
+
+    // 阴影
+    ctx.fillStyle = 'rgba(0,0,0,0.4)';
+    ctx.fillRect(-this.w/2 + 2, -this.h/2 + 2, this.w, this.h);
+
+    // 车身
+    const grad = ctx.createLinearGradient(0, -this.h/2, 0, this.h/2);
+    grad.addColorStop(0, this.isPlayer ? '#4f4' : '#f44');
+    grad.addColorStop(1, this.isPlayer ? '#171' : '#711');
+    ctx.fillStyle = grad;
+    ctx.fillRect(-this.w/2, -this.h/2, this.w, this.h);
+
+    // 履带
+    ctx.fillStyle = '#222';
+    ctx.fillRect(-this.w/2 - 3, -this.h/2, 5, this.h);
+    ctx.fillRect(this.w/2 - 2, -this.h/2, 5, this.h);
+
+    // 炮塔
+    ctx.fillStyle = this.isPlayer ? '#6f6' : '#f66';
+    ctx.beginPath();
+    ctx.arc(0, 0, 10, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 炮管
+    ctx.fillStyle = '#333';
+    ctx.fillRect(-2, -this.h/2 - 4, 4, this.h/2 + 2);
+
+    // 高光
+    ctx.fillStyle = 'rgba(255,255,255,0.2)';
+    ctx.fillRect(-this.w/2 + 2, -this.h/2 + 2, this.w/2, this.h/2 - 2);
+
+    ctx.restore();
+  }
+
+  hit() {
+    this.flashTimer = 10;
+    if (this.isPlayer) {
+      lives--;
+      shakeTimer = 20;
+      shakeIntensity = 8;
+      sfxExplosion();
+      // 爆炸粒子
+      for (let i = 0; i < 20; i++) {
+        particles.push(new Particle(this.x, this.y, '#4f4', 15, 0.5));
+      }
+      if (lives <= 0) {
+        this.active = false;
+        gameOver();
+        return false;
+      }
+      // 重生无敌
+      this.x = W/2; this.y = H - 60;
+      this.angle = -Math.PI/2;
+      this.flashTimer = 90;
+      return true;
+    } else {
+      this.active = false;
+      kills++;
+      score += 100;
+      sfxExplosion();
+      for (let i = 0; i < 15; i++) {
+        particles.push(new Particle(this.x, this.y, this.color, 12, 0.4));
+      }
+      // 概率掉落道具
+      if (Math.random() < 0.2) {
+        powerUps.push(new PowerUp(this.x, this.y));
+      }
+      return false;
+    }
+  }
+}
+
+// ==================== 子弹类 ====================
+class Bullet {
+  constructor(x, y, angle, isPlayer) {
+    this.x = x; this.y = y;
+    this.angle = angle;
+    this.speed = isPlayer ? 7 : 4.5;
+    this.isPlayer = isPlayer;
+    this.active = true;
+    this.r = 3;
+  }
+
+  update() {
+    this.x += Math.cos(this.angle) * this.speed;
+    this.y += Math.sin(this.angle) * this.speed;
+
+    // 超出边界
+    if (this.x < 0 || this.x > W || this.y < 0 || this.y > H) {
+      this.active = false;
+      particles.push(new Particle(this.x, this.y, '#ff0', 5, 0.2));
+      return;
+    }
+
+    // 碰墙
+    for (const w of walls) {
+      if (w.hp <= 0) continue;
+      if (this.x > w.x && this.x < w.x + w.w && this.y > w.y && this.y < w.y + w.h) {
+        this.active = false;
+        if (w.hp < 999) {
+          w.hp--;
+          if (w.hp <= 0) {
+            for (let i = 0; i < 8; i++) {
+              particles.push(new Particle(w.x + w.w/2, w.y + w.h/2, '#888', 10, 0.3));
+            }
+          }
+        }
+        particles.push(new Particle(this.x, this.y, '#ff0', 5, 0.2));
+        return;
+      }
+    }
+
+    // 碰坦克
+    if (this.isPlayer) {
+      for (const enemy of enemies) {
+        if (!enemy.active) continue;
+        const dx = this.x - enemy.x, dy = this.y - enemy.y;
+        if (Math.abs(dx) < enemy.w/2 && Math.abs(dy) < enemy.h/2) {
+          this.active = false;
+          enemy.hit();
+          sfxHit();
+          return;
+        }
+      }
+    } else {
+      if (player && player.active) {
+        const dx = this.x - player.x, dy = this.y - player.y;
+        if (Math.abs(dx) < player.w/2 && Math.abs(dy) < player.h/2) {
+          this.active = false;
+          player.hit();
+          sfxHit();
+          return;
+        }
+      }
+    }
+  }
+
+  draw() {
+    if (!this.active) return;
+    // 拖尾
+    ctx.fillStyle = this.isPlayer ? '#ff0' : '#f80';
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r + 1, 0, Math.PI * 2);
+    ctx.fill();
+    // 子弹核心
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r, 0, Math.PI * 2);
+    ctx.fill();
+    // 光晕
+    ctx.fillStyle = this.isPlayer ? 'rgba(255,255,0,0.4)' : 'rgba(255,136,0,0.4)';
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r + 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+// ==================== 粒子类 ====================
+class Particle {
+  constructor(x, y, color, count, life) {
+    this.x = x; this.y = y;
+    this.vx = (Math.random() - 0.5) * count;
+    this.vy = (Math.random() - 0.5) * count;
+    this.life = life;
+    this.maxLife = life;
+    this.color = color;
+    this.r = 1 + Math.random() * 2;
+  }
+
+  update() {
+    this.x += this.vx;
+    this.y += this.vy;
+    this.life -= 0.016;
+    return this.life > 0;
+  }
+
+  draw() {
+    const alpha = this.life / this.maxLife;
+    ctx.fillStyle = this.color;
+    ctx.globalAlpha = alpha;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r * alpha, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+}
+
+// ==================== 道具类 ====================
+class PowerUp {
+  constructor(x, y) {
+    this.x = x; this.y = y;
+    this.r = 12;
+    this.type = Math.random() < 0.5 ? 'heal' : 'speed';
+    this.life = 300;
+    this.bobOffset = 0;
+  }
+
+  update() {
+    this.life--;
+    this.bobOffset = Math.sin(this.life * 0.08) * 3;
+    if (this.life <= 0) return false;
+    if (player && player.active) {
+      const dx = this.x - player.x, dy = this.y - player.y;
+      if (Math.hypot(dx, dy) < this.r + player.w/2) {
+        if (this.type === 'heal' && lives < 5) { lives++; }
+        else if (this.type === 'speed') { player.speed = Math.min(player.speed + 0.5, 5); setTimeout(() => { if(player) player.speed = 2.8; }, 8000); }
+        else { score += 50; }
+        sfxPowerUp();
+        for (let i = 0; i < 10; i++) {
+          particles.push(new Particle(this.x, this.y, '#ff0', 8, 0.3));
+        }
+        return false;
+      }
+    }
+    return true;
+  }
+
+  draw() {
+    const y = this.y + this.bobOffset;
+    // 光晕
+    const glow = ctx.createRadialGradient(this.x, y, 0, this.x, y, this.r + 6);
+    glow.addColorStop(0, this.type === 'heal' ? 'rgba(0,255,0,0.6)' : 'rgba(0,200,255,0.6)');
+    glow.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(this.x, y, this.r + 6, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 图标
+    ctx.fillStyle = this.type === 'heal' ? '#0f0' : '#0cf';
+    ctx.beginPath();
+    ctx.arc(this.x, y, this.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.font = '14px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(this.type === 'heal' ? '+' : '⚡', this.x, y);
+    ctx.textAlign = 'start';
+  }
+}
+
+// ==================== 星空背景 ====================
+class Star {
+  constructor() { this.reset(); }
+  reset() { this.x = Math.random() * W; this.y = Math.random() * H; this.r = Math.random() * 1.3; this.a = Math.random() * 0.4 + 0.1; this.twinkleSpeed = 0.01 + Math.random() * 0.03; this.twinkleOffset = Math.random() * Math.PI * 2; }
+  draw(t) {
+    const alpha = this.a + Math.sin(t * this.twinkleSpeed + this.twinkleOffset) * 0.2;
+    ctx.fillStyle = `rgba(255,255,255,${Math.max(0, alpha)})`;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+// ==================== 游戏初始化 ====================
+function initGame() {
+  score = 0; kills = 0; lives = 3; wave = 1;
+  enemies = []; bullets = []; particles = []; powerUps = [];
+  spawnTimer = 0; spawnInterval = 180;
+  shakeTimer = 0; shakeIntensity = 0;
+  gameRunning = true;
+
+  generateWalls();
+  player = new Tank(W/2, H - 60, '#4f4', true);
+  spawnEnemies(3);
+
+  document.getElementById('scoreDisplay').textContent = '0';
+  document.getElementById('killDisplay').textContent = '0';
+  document.getElementById('livesDisplay').textContent = '3';
+  document.getElementById('waveDisplay').textContent = '1';
+  document.getElementById('gameOver').style.display = 'none';
+}
+
+function spawnEnemies(count) {
+  const spawnPoints = [
+    {x: 60, y: 60}, {x: W-60, y: 60}, {x: W/2, y: 60},
+    {x: 60, y: H/2}, {x: W-60, y: H/2},
+  ];
+  for (let i = 0; i < count; i++) {
+    const sp = spawnPoints[Math.floor(Math.random() * spawnPoints.length)];
+    // 确保不在玩家身上生成
+    if (player && player.active && Math.hypot(sp.x - player.x, sp.y - player.y) < 150) continue;
+    const colors = ['#f44', '#f84', '#f44', '#c44', '#f66'];
+    const enemy = new Tank(sp.x + (Math.random()-0.5)*60, sp.y + (Math.random()-0.5)*40, colors[Math.floor(Math.random()*colors.length)], false);
+    // 检查与其他敌人的重叠
+    let overlap = false;
+    for (const e of enemies) {
+      if (enemy.collidesWithTank(e)) { overlap = true; break; }
+    }
+    if (!overlap && !enemy.collidesWithWall(enemy.x, enemy.y)) {
+      enemies.push(enemy);
+    }
+  }
+}
+
+function gameOver() {
+  gameRunning = false;
+  sfxGameOver();
+  document.getElementById('goTitle').textContent = lives <= 0 ? 'GAME OVER' : 'YOU WIN?';
+  document.getElementById('goStats').textContent = `最终得分: ${score} | 击杀: ${kills} | 波次: ${wave}`;
+  document.getElementById('gameOver').style.display = 'block';
+}
+
+function restartGame() {
+  initAudio();
+  initGame();
+}
+
+// ==================== 渲染 ====================
+const stars = Array.from({length: 60}, () => new Star());
+let frameTime = 0;
+
+function drawBackground(t) {
+  // 深色背景
+  ctx.fillStyle = '#111';
+  ctx.fillRect(0, 0, W, H);
+
+  // 星星
+  for (const star of stars) star.draw(t);
+
+  // 网格线
+  ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+  ctx.lineWidth = 1;
+  for (let x = 40; x < W; x += 40) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke(); }
+  for (let y = 40; y < H; y += 40) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
+}
+
+function drawWalls() {
+  for (const w of walls) {
+    if (w.hp <= 0) continue;
+    const alpha = w.hp === 999 ? 1 : 0.3 + w.hp * 0.35;
+    // 砖块纹理
+    ctx.fillStyle = w.hp === 999 ? '#555' : `rgba(180,120,60,${alpha})`;
+    ctx.fillRect(w.x, w.y, w.w, w.h);
+    if (w.hp === 999) {
+      ctx.fillStyle = '#666';
+      ctx.fillRect(w.x + 4, w.y + 4, w.w - 8, w.h - 8);
+      ctx.fillStyle = '#555';
+      ctx.fillRect(w.x + 6, w.y + 6, w.w - 12, w.h - 12);
+    } else {
+      // 砖块线
+      ctx.strokeStyle = `rgba(100,60,20,${alpha})`;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(w.x + 2, w.y + 2, w.w - 4, w.h - 4);
+      ctx.beginPath();
+      ctx.moveTo(w.x, w.y + w.h/2);
+      ctx.lineTo(w.x + w.w, w.y + w.h/2);
+      ctx.moveTo(w.x + w.w/2, w.y);
+      ctx.lineTo(w.x + w.w/2, w.y + w.h/2);
+      ctx.stroke();
+
+      // 裂缝（受损）
+      if (w.hp === 1) {
+        ctx.strokeStyle = 'rgba(0,0,0,0.5)';
+        ctx.beginPath();
+        ctx.moveTo(w.x + 5, w.y + 5);
+        ctx.lineTo(w.x + w.w/2, w.y + w.h/2);
+        ctx.lineTo(w.x + w.w - 8, w.y + w.h - 6);
+        ctx.stroke();
+      }
+    }
+  }
+}
+
+function gameLoop(timestamp) {
+  if (!gameRunning) {
+    // 仍然绘制静态画面
+    drawBackground(frameTime);
+    drawWalls();
+    for (const p of particles.slice()) { if (!p.update()) { const i = particles.indexOf(p); if (i >= 0) particles.splice(i, 1); } p.draw(); }
+    if (player && player.active) player.draw();
+    for (const e of enemies) e.draw();
+    for (const b of bullets) b.draw();
+    for (const pu of powerUps) pu.draw();
+    requestAnimationFrame(gameLoop);
+    return;
+  }
+
+  frameTime = timestamp;
+  initAudio();
+
+  // 震动
+  let sx = 0, sy = 0;
+  if (shakeTimer > 0) {
+    sx = (Math.random() - 0.5) * shakeIntensity * 2;
+    sy = (Math.random() - 0.5) * shakeIntensity * 2;
+    shakeTimer--;
+  }
+
+  // 背景
+  drawBackground(timestamp);
+
+  ctx.save();
+  ctx.translate(sx, sy);
+
+  // 墙壁
+  drawWalls();
+
+  // 道具更新
+  powerUps = powerUps.filter(p => p.update());
+
+  // 坦克更新
+  if (player && player.active) player.update();
+  for (const enemy of enemies) { if (enemy.active) enemy.update(); }
+
+  // 子弹更新
+  for (const b of bullets) b.update();
+  bullets = bullets.filter(b => b.active);
+  // 清理子弹（安全上限）
+  if (bullets.length > 80) bullets = bullets.slice(-60);
+
+  // 粒子更新
+  for (const p of particles) {
+    if (!p.update()) { const i = particles.indexOf(p); if (i >= 0) particles.splice(i, 1); }
+  }
+  if (particles.length > 200) particles = particles.slice(-150);
+
+  // 清理死亡敌人
+  enemies = enemies.filter(e => e.active);
+
+  // 敌人生成
+  spawnTimer++;
+  const maxEnemies = 3 + wave * 2;
+  if (enemies.filter(e => e.active).length < maxEnemies && spawnTimer > spawnInterval) {
+    spawnEnemies(1);
+    spawnTimer = 0;
+    spawnInterval = Math.max(60, 180 - wave * 10);
+  }
+
+  // 波次推进
+  if (kills >= wave * 5) {
+    wave++;
+    spawnInterval = Math.max(60, 180 - wave * 10);
+    spawnEnemies(2 + wave);
+    sfxWave();
+    document.getElementById('waveDisplay').textContent = wave;
+    // 加速敌人
+    for (const e of enemies) e.speed = 1.0 + wave * 0.15;
+  }
+
+  // 绘制
+  for (const pu of powerUps) pu.draw();
+  for (const p of particles) p.draw();
+  if (player && player.active) player.draw();
+  for (const e of enemies) e.draw();
+  for (const b of bullets) b.draw();
+
+  ctx.restore();
+
+  // 更新UI
+  document.getElementById('scoreDisplay').textContent = score;
+  document.getElementById('killDisplay').textContent = kills;
+  document.getElementById('livesDisplay').textContent = lives;
+  document.getElementById('waveDisplay').textContent = wave;
+
+  requestAnimationFrame(gameLoop);
+}
+
+// ==================== 输入处理 ====================
+document.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (e.code === 'Space') e.preventDefault();
+  initAudio();
+});
+
+document.addEventListener('keyup', e => {
+  keys[e.code] = false;
+});
+
+// 移动端触控
+function setupMobileControls() {
+  const bind = (id, key) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener('pointerdown', e => { e.preventDefault(); keys[key] = true; initAudio(); });
+    el.addEventListener('pointerup', e => { e.preventDefault(); keys[key] = false; });
+    el.addEventListener('pointerleave', e => { keys[key] = false; });
+  };
+  bind('btnUp', 'ArrowUp');
+  bind('btnDown', 'ArrowDown');
+  bind('btnLeft', 'ArrowLeft');
+  bind('btnRight', 'ArrowRight');
+  bind('btnFire', 'Space');
+}
+setupMobileControls();
+
+// 点击画布开始
+canvas.addEventListener('click', initAudio);
+
+// ==================== 启动游戏 ====================
+initGame();
+requestAnimationFrame(gameLoop);
+
+console.log('🎮 坦克大战已就绪！');
+console.log('⌨️  操作: ↑↓←→ 或 WASD 移动 | 空格/J/F 射击');
+console.log('📱 移动端自动显示虚拟按键');
+</script>
+</body>
+</html>
